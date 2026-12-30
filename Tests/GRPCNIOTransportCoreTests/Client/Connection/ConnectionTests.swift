@@ -125,6 +125,29 @@ final class ConnectionTests: XCTestCase {
     }
   }
 
+  func testConnectFailsWhenServerNeverSendsSettings() async throws {
+    // A connection frozen right after it was established. Keepalive doesn't apply: it starts with
+    // the server's SETTINGS.
+    try await ConnectionTest.run(
+      connector: .posix(
+        keepaliveTime: .milliseconds(20),
+        keepaliveTimeout: .milliseconds(20),
+        keepaliveWithoutCalls: true,
+        readyTimeout: .milliseconds(200)
+      ),
+      server: .silent
+    ) { _, events in
+      XCTAssertEqual(events.count, 1)
+      switch try XCTUnwrap(events.first) {
+      case .connectFailed(let error):
+        XCTAssertEqual(error.code, .unavailable)
+        XCTAssertTrue(error.cause is ReadyTimeoutError)
+      case let event:
+        XCTFail("Expected '.connectFailed', got '\(event)'")
+      }
+    }
+  }
+
   func testMakeStreamOnActiveConnection() async throws {
     try await ConnectionTest.run(connector: .posix()) { context, event in
       switch event {

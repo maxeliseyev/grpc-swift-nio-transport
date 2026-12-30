@@ -44,6 +44,7 @@ extension HTTP2Connector where Self == NIOPosixConnector {
     keepaliveTime: TimeAmount? = nil,
     keepaliveTimeout: TimeAmount? = nil,
     keepaliveWithoutCalls: Bool = false,
+    readyTimeout: TimeAmount? = nil,
     dropPingAcks: Bool = false
   ) -> Self {
     return NIOPosixConnector(
@@ -51,6 +52,7 @@ extension HTTP2Connector where Self == NIOPosixConnector {
       keepaliveTime: keepaliveTime,
       keepaliveTimeout: keepaliveTimeout,
       keepaliveWithoutCalls: keepaliveWithoutCalls,
+      readyTimeout: readyTimeout,
       dropPingAcks: dropPingAcks
     )
   }
@@ -89,6 +91,7 @@ struct NIOPosixConnector: HTTP2Connector {
   private let keepaliveTime: TimeAmount?
   private let keepaliveTimeout: TimeAmount?
   private let keepaliveWithoutCalls: Bool
+  private let readyTimeout: TimeAmount?
   private let dropPingAcks: Bool
 
   init(
@@ -97,6 +100,7 @@ struct NIOPosixConnector: HTTP2Connector {
     keepaliveTime: TimeAmount? = nil,
     keepaliveTimeout: TimeAmount? = nil,
     keepaliveWithoutCalls: Bool = false,
+    readyTimeout: TimeAmount? = nil,
     dropPingAcks: Bool = false
   ) {
     self.eventLoopGroup = eventLoopGroup ?? .singletonMultiThreadedEventLoopGroup
@@ -104,6 +108,7 @@ struct NIOPosixConnector: HTTP2Connector {
     self.keepaliveTime = keepaliveTime
     self.keepaliveTimeout = keepaliveTimeout
     self.keepaliveWithoutCalls = keepaliveWithoutCalls
+    self.readyTimeout = readyTimeout
     self.dropPingAcks = dropPingAcks
   }
 
@@ -120,7 +125,8 @@ struct NIOPosixConnector: HTTP2Connector {
           maxIdleTime: self.maxIdleTime,
           keepaliveTime: self.keepaliveTime,
           keepaliveTimeout: self.keepaliveTimeout,
-          keepaliveWithoutCalls: self.keepaliveWithoutCalls
+          keepaliveWithoutCalls: self.keepaliveWithoutCalls,
+          readyTimeout: self.readyTimeout
         )
 
         let multiplexer = try sync.configureAsyncHTTP2Pipeline(
