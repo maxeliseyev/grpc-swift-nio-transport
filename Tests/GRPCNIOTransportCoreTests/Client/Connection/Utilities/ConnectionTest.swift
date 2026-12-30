@@ -74,6 +74,8 @@ extension ConnectionTest {
     enum Mode: Sendable {
       case regular
       case closeOnAccept
+      /// Accepts the connection and never says a word on it.
+      case silent
     }
 
     init(mode: Mode) {
@@ -109,6 +111,10 @@ extension ConnectionTest {
         switch mode {
         case .closeOnAccept:
           return channel.close()
+
+        case .silent:
+          client.succeed(channel)
+          return channel.eventLoop.makeSucceededVoidFuture()
 
         case .regular:
           return channel.eventLoop.makeCompletedFuture {

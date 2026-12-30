@@ -39,6 +39,11 @@ package enum ClientConnectionEvent: Sendable {
   case closing(CloseReason)
 }
 
+/// The server didn't send its first SETTINGS frame in time.
+package struct ReadyTimeoutError: Error, CustomStringConvertible {
+  package var description: String { "The server sent no SETTINGS frame in time." }
+}
+
 /// A `ChannelHandler` which manages part of the lifecycle of a gRPC connection over HTTP/2.
 ///
 /// This handler is responsible for managing several aspects of the connection. These include:
@@ -72,6 +77,10 @@ package final class ClientConnectionHandler: ChannelInboundHandler, ChannelOutbo
   /// The timer used to detect keep alive timeouts, if keep-alive pings are enabled.
   private var keepaliveTimeoutHandler: Timer<KeepaliveTimeoutHandlerView>?
 
+  /// The timer used to give up on a connection which never becomes ready. Everything else here
+  /// starts with the server's first SETTINGS frame, so nothing else ends the wait for it.
+  private var readyTimeoutHandler: Timer<ReadyTimeoutHandlerView>?
+
   /// Opaque data sent in keep alive pings.
   private let keepalivePingData: HTTP2PingData
 
@@ -101,13 +110,16 @@ package final class ClientConnectionHandler: ChannelInboundHandler, ChannelOutbo
   ///       in progress.
   ///   - keepaliveJitter: How far each keep-alive interval may stray from `keepaliveTime`, as a
   ///       fraction of it.
+  ///   - readyTimeout: How long the server may take to send its first SETTINGS frame once the
+  ///       channel is active. The connection is closed if it doesn't.
   package init(
     eventLoop: any EventLoop,
     maxIdleTime: TimeAmount?,
     keepaliveTime: TimeAmount?,
     keepaliveTimeout: TimeAmount?,
     keepaliveWithoutCalls: Bool,
-    keepaliveJitter: Double = 0
+    keepaliveJitter: Double = 0,
+    readyTimeout: TimeAmount? = nil
   ) {
     self.eventLoop = eventLoop
     self.keepalivePingData = HTTP2PingData(withInteger: .random(in: .min ... .max))
@@ -139,11 +151,28 @@ package final class ClientConnectionHandler: ChannelInboundHandler, ChannelOutbo
         handler: KeepaliveTimeoutHandlerView(self)
       )
     }
+    if let readyTimeout {
+      self.readyTimeoutHandler = Timer(
+        eventLoop: eventLoop,
+        duration: readyTimeout,
+        repeating: false,
+        handler: ReadyTimeoutHandlerView(self)
+      )
+    }
   }
 
   package func handlerAdded(context: ChannelHandlerContext) {
     assert(context.eventLoop === self.eventLoop)
     self.context = context
+    // Added to a channel which is already active: 'channelActive' won't be called.
+    if context.channel.isActive {
+      self.readyTimeoutHandler?.start()
+    }
+  }
+
+  package func channelActive(context: ChannelHandlerContext) {
+    self.readyTimeoutHandler?.start()
+    context.fireChannelActive()
   }
 
   package func handlerRemoved(context: ChannelHandlerContext) {
@@ -171,6 +200,9 @@ package final class ClientConnectionHandler: ChannelInboundHandler, ChannelOutbo
 
     self.maxIdleTimerHandler?.cancel()
     self.maxIdleTimerHandler = nil
+
+    self.readyTimeoutHandler?.cancel()
+    self.readyTimeoutHandler = nil
 
     context.fireChannelInactive()
   }
@@ -261,6 +293,8 @@ package final class ClientConnectionHandler: ChannelInboundHandler, ChannelOutbo
       // becoming active is insufficient as, for example, a TLS handshake may fail after
       // establishing the TCP connection, or the server isn't configured for gRPC (or HTTP/2).
       if isInitialSettings {
+        self.readyTimeoutHandler?.cancel()
+        self.readyTimeoutHandler = nil
         self.keepaliveTimerHandler?.start()
         self.maxIdleTimerHandler?.start()
         context.fireChannelRead(self.wrapInboundOut(.ready))
@@ -346,6 +380,19 @@ extension ClientConnectionHandler {
     func handleScheduledCallback(eventLoop: some EventLoop) {
       self.handler.eventLoop.assertInEventLoop()
       self.handler.keepaliveTimeoutExpired()
+    }
+  }
+
+  struct ReadyTimeoutHandlerView: @unchecked Sendable, NIOScheduledCallbackHandler {
+    private let handler: ClientConnectionHandler
+
+    init(_ handler: ClientConnectionHandler) {
+      self.handler = handler
+    }
+
+    func handleScheduledCallback(eventLoop: some EventLoop) {
+      self.handler.eventLoop.assertInEventLoop()
+      self.handler.readyTimeoutExpired()
     }
   }
 }
@@ -462,6 +509,15 @@ extension ClientConnectionHandler {
     context.fireChannelRead(self.wrapInboundOut(.closing(.keepaliveExpired)))
     self.writeAndFlushGoAway(context: context, message: "keepalive_expired")
     context.close(promise: nil)
+  }
+
+  private func readyTimeoutExpired() {
+    guard let context = self.context else { return }
+
+    // No GOAWAY: a peer which hasn't said a word isn't there to read it. The error is the cause of
+    // the failed connect attempt, as when the peer closes the connection at this point.
+    self.state.receivedError(ReadyTimeoutError())
+    context.close(mode: .all, promise: nil)
   }
 
   private func maxIdleTimerFired() {

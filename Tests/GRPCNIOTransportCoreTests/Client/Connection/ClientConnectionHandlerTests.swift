@@ -50,6 +50,42 @@ struct ClientConnectionHandlerTests {
     try connection.waitUntilClosed()
   }
 
+  @Test("Connection closed when the server sends no SETTINGS in time")
+  @available(gRPCSwiftNIOTransport 2.0, *)
+  func readyTimeout() throws {
+    let connection = try Connection(readyTimeout: .seconds(10))
+    try connection.activate()
+
+    connection.loop.advanceTime(by: .seconds(9))
+    #expect(try connection.readEvent() == nil)
+    #expect(connection.channel.isActive)
+
+    connection.loop.advanceTime(by: .seconds(1))
+    let event = try #require(try connection.readEvent())
+    guard case .closing(.unexpected(let error, _)) = event else {
+      Issue.record("Unexpected event: \(event)")
+      return
+    }
+    #expect(error is ReadyTimeoutError)
+    #expect(try connection.readFrame() == nil)
+    try connection.waitUntilClosed()
+  }
+
+  @Test("A connection which became ready in time stays open")
+  @available(gRPCSwiftNIOTransport 2.0, *)
+  func readyTimeoutEndsWithSettings() throws {
+    let connection = try Connection(readyTimeout: .seconds(10))
+    try connection.activate()
+
+    connection.loop.advanceTime(by: .seconds(9))
+    try connection.settings([])
+    #expect(try connection.readEvent() == .ready)
+
+    connection.loop.advanceTime(by: .minutes(5))
+    #expect(try connection.readEvent() == nil)
+    #expect(connection.channel.isActive)
+  }
+
   @Test("Connection closed after max idle time with open streams")
   @available(gRPCSwiftNIOTransport 2.0, *)
   func maxIdleTimeWhenOpenStreams() throws {
@@ -405,7 +441,8 @@ extension ClientConnectionHandlerTests {
       maxIdleTime: TimeAmount? = nil,
       keepaliveTime: TimeAmount? = nil,
       keepaliveTimeout: TimeAmount? = nil,
-      allowKeepaliveWithoutCalls: Bool = false
+      allowKeepaliveWithoutCalls: Bool = false,
+      readyTimeout: TimeAmount? = nil
     ) throws {
       let loop = EmbeddedEventLoop()
       let handler = ClientConnectionHandler(
@@ -413,7 +450,8 @@ extension ClientConnectionHandlerTests {
         maxIdleTime: maxIdleTime,
         keepaliveTime: keepaliveTime,
         keepaliveTimeout: keepaliveTimeout,
-        keepaliveWithoutCalls: allowKeepaliveWithoutCalls
+        keepaliveWithoutCalls: allowKeepaliveWithoutCalls,
+        readyTimeout: readyTimeout
       )
 
       self.streamDelegate = handler.http2StreamDelegate

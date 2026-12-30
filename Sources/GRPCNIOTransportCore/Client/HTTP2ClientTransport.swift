@@ -112,6 +112,17 @@ extension HTTP2ClientTransport.Config {
     @available(gRPCSwiftNIOTransport 2.8, *)
     public var flushCoalescing: FlushCoalescing?
 
+    /// How long the server may take to send its first SETTINGS frame once the connection is
+    /// established (including the TLS handshake, where the transport establishes it as one).
+    ///
+    /// The connection is usable, and keepalive applies to it, only after that frame. Without a
+    /// limit an RPC waits on a connection which went quiet at this point for as long as the RPC
+    /// itself may. When the limit passes the connect attempt has failed, as if the server had
+    /// closed the connection.
+    ///
+    /// If `nil`, the default, there is no limit.
+    public var readyTimeout: Duration?
+
     /// Creates a connection configuration.
     ///
     /// New properties and features added to `Connection` are disabled by default when using
